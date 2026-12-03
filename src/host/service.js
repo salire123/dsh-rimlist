@@ -2,8 +2,9 @@
  * RimList service: one in-memory state, serialized mutations, a `dispatch`
  * entry point shared by the HTTP route and the AI tools.
  */
-import { copyFile, mkdir, readFile, writeFile, rename, readdir, stat, unlink, rm } from 'node:fs/promises'
+import { copyFile, mkdir, readFile, writeFile, readdir, stat, unlink, rm } from 'node:fs/promises'
 import path from 'node:path'
+import { writeFileAtomic, writeJsonAtomic, assertSafeHttpUrl } from './fsutil.js'
 import { discoverPaths, readGameVersion, exists, findGameExecutable } from './paths.js'
 import { launchGame, resolveLaunch, openWorkshopPage, subscribeSteamWorkshop, unsubscribeSteamWorkshop } from './launch.js'
 import { gameStatus, stopGame } from './process.js'
@@ -55,8 +56,8 @@ export function createService({ dataDir, log = () => {}, fetchImpl }) {
   const modBackups = createBackupStore({ dataDir })
   const lists = createListStore({ dataDir })
   const saves = createSaveStore()
-  const modTags = createTagStore({ dataDir, readJson: async (p) => JSON.parse(await readFile(p, 'utf8')), writeJson: async (p, v) => { await mkdir(path.dirname(p), { recursive: true }); await writeFile(p + '.tmp', JSON.stringify(v, null, 2)); await rename(p + '.tmp', p) } })
-  const modNotes = createNoteStore({ dataDir, readJson: async (p) => JSON.parse(await readFile(p, 'utf8')), writeJson: async (p, v) => { await mkdir(path.dirname(p), { recursive: true }); await writeFile(p + '.tmp', JSON.stringify(v, null, 2)); await rename(p + '.tmp', p) } })
+  const modTags = createTagStore({ dataDir, readJson: async (p) => JSON.parse(await readFile(p, 'utf8')), writeJson: (p, v) => writeJsonAtomic(p, v, { pretty: true }) })
+  const modNotes = createNoteStore({ dataDir, readJson: async (p) => JSON.parse(await readFile(p, 'utf8')), writeJson: (p, v) => writeJsonAtomic(p, v, { pretty: true }) })
 
   const state = {
     settings: { ...DEFAULT_SETTINGS },
@@ -111,9 +112,7 @@ export function createService({ dataDir, log = () => {}, fetchImpl }) {
   }
   const publicSettings = () => persistableSettings()
   const saveSettings = async () => {
-    await mkdir(dataDir, { recursive: true })
-    await writeFile(settingsPath + '.tmp', JSON.stringify(persistableSettings(), null, 2), { mode: 0o600 })
-    await rename(settingsPath + '.tmp', settingsPath)
+    await writeJsonAtomic(settingsPath, persistableSettings(), { pretty: true, mode: 0o600 })
   }
   const effectivePaths = () => {
     const d = state.discovered || {}
@@ -161,14 +160,21 @@ export function createService({ dataDir, log = () => {}, fetchImpl }) {
     state.configMtime = s.mtimeMs
   }
 
-  const init = () =>
-    (state.ready ||= (async () => {
-      await mkdir(dataDir, { recursive: true })
-      await loadSettings()
-      await rescan()
-      // Rules load from cache immediately; network refresh in background.
-      rules.ensure({ major: state.game?.major, maxAgeHours: state.settings.dbMaxAgeHours }).catch((e) => log('rules ensure failed: ' + e.message))
-    })())
+  const init = () => {
+    if (!state.ready) {
+      state.ready = (async () => {
+        await mkdir(dataDir, { recursive: true })
+        await loadSettings()
+        await rescan()
+        // Rules load from cache immediately; network refresh in background.
+        rules.ensure({ major: state.game?.major, maxAgeHours: state.settings.dbMaxAgeHours }).catch((e) => log('rules ensure failed: ' + e.message))
+      })().catch((err) => {
+        state.ready = null
+        throw err
+      })
+    }
+    return state.ready
+  }
 
   // ---- mod versions: update history, snapshots, git ----
   const historyPath = path.join(dataDir, 'modHistory.json')
@@ -183,9 +189,7 @@ export function createService({ dataDir, log = () => {}, fetchImpl }) {
     return history
   }
   const saveHistory = async () => {
-    await mkdir(dataDir, { recursive: true })
-    await writeFile(historyPath + '.tmp', JSON.stringify(history))
-    await rename(historyPath + '.tmp', historyPath)
+    await writeJsonAtomic(historyPath, history)
   }
   /** Version stamp of what's on disk: workshop timeupdated, git HEAD, else About.xml mtime. */
   const versionOf = (m) => {
@@ -258,12 +262,10 @@ export function createService({ dataDir, log = () => {}, fetchImpl }) {
     }
     const version = versionOf(m)
     const saved = !force ? await modTags.getAuto(key, version) : null
-    const result = saved?.result || classifyMod(m, await inspectModFolder(m.path, state.game?.major), {
-      dependents: state.mods.reduce((n, x) => n + (x.modDependencies || []).filter((d) => pid(d.packageId) === key).length, 0),
-    })
     if (!saved) {
       const f = await inspectModFolder(m.path, state.game?.major)
-      const automatic = classifyMod(m, f, { dependents: state.mods.reduce((n, x) => n + (x.modDependencies || []).filter((d) => pid(d.packageId) === key).length, 0) })
+      const dependents = state.mods.reduce((n, x) => n + (x.modDependencies || []).filter((d) => pid(d.packageId) === key).length, 0)
+      const automatic = classifyMod(m, f, { dependents })
       await modTags.setAuto(key, version, automatic, signalsSummary(f))
       m.tags = automatic
     } else m.tags = saved.result
@@ -369,8 +371,7 @@ export function createService({ dataDir, log = () => {}, fetchImpl }) {
       await copyFile(f, path.join(bdir, `ModsConfig.${stamp}.xml`))
       await pruneBackups(bdir)
     }
-    await writeFile(f + '.tmp', xml, 'utf8')
-    await rename(f + '.tmp', f)
+    await writeFileAtomic(f, xml, 'utf8')
     state.configMtime = (await stat(f)).mtimeMs
   }
   const pruneBackups = async (bdir) => {
@@ -445,17 +446,23 @@ export function createService({ dataDir, log = () => {}, fetchImpl }) {
    * Install the mods of a list that are not on disk: git mods are cloned into the local Mods folder,
    * workshop mods open their Steam page (Steam has no API to subscribe for you). Nothing is activated —
    * apply the list again afterwards.
+   * Steam pages are opened one batch per call (steamOffset/steamLimit) so a big list does not open
+   * hundreds of tabs at once; the rest come back as `pending` and `steamNext` is the next offset.
    */
-  const installMissing = async ({ id, git = true, steam = true } = {}) => {
+  const installMissing = async ({ id, git = true, steam = true, steamOffset = 0, steamLimit = 10 } = {}) => {
     await init()
     const l = await lists.get(id)
     if (!l) throw new Error('list not found: ' + id)
     const missing = l.mods.filter((m) => !state.catalog.has(pid(m.packageId)))
-    const out = { cloned: [], opened: [], failed: [], manual: [] }
+    const workshop = missing.filter((m) => !m.git?.url && m.publishedFileId)
+    const from = Math.max(0, steamOffset | 0)
+    const to = steamLimit > 0 ? from + steamLimit : Infinity
+    const out = { cloned: [], opened: [], failed: [], manual: [], pending: [] }
     let delay = 0
     for (const m of missing) {
       const name = m.name || m.packageId
-      if (m.git?.url && git) {
+      if (m.git?.url) {
+        if (!git) continue
         try {
           const r = await methods.gitInstall({ url: m.git.url, branch: m.git.branch })
           if (r.packageId && r.packageId !== pid(m.packageId)) out.failed.push({ packageId: m.packageId, name, error: `cloned ${r.path} but it is ${r.packageId}` })
@@ -463,7 +470,14 @@ export function createService({ dataDir, log = () => {}, fetchImpl }) {
         } catch (e) {
           out.failed.push({ packageId: m.packageId, name, url: m.git.url, error: String(e.message || e) })
         }
-      } else if (m.publishedFileId && steam) {
+      } else if (m.publishedFileId) {
+        if (!steam) continue
+        const i = workshop.indexOf(m)
+        if (i < from) continue
+        if (i >= to) {
+          out.pending.push({ packageId: m.packageId, name, publishedFileId: m.publishedFileId })
+          continue
+        }
         try {
           await new Promise((r) => setTimeout(r, delay))
           delay = 400
@@ -474,7 +488,8 @@ export function createService({ dataDir, log = () => {}, fetchImpl }) {
         }
       } else out.manual.push({ packageId: m.packageId, name })
     }
-    return { list: { id: l.id, name: l.name }, missing: missing.length, ...out }
+    const steamNext = steam && to < workshop.length ? to : null
+    return { list: { id: l.id, name: l.name }, missing: missing.length, steamTotal: workshop.length, steamNext, ...out }
   }
   const saveList = async (args) =>
     serialize(async () => {
@@ -550,13 +565,14 @@ export function createService({ dataDir, log = () => {}, fetchImpl }) {
   }
   const importUrl = async ({ url, name, save = true }) => {
     const f = fetchImpl || globalThis.fetch
-    let u = String(url || '').trim()
+    let u = assertSafeHttpUrl(url)
     // Normalise common hosts to raw text.
     u = u.replace(/^https:\/\/github\.com\/([^/]+\/[^/]+)\/blob\//, 'https://raw.githubusercontent.com/$1/')
     if (/^https:\/\/rentry\.(co|org)\/[\w-]+$/.test(u)) u += '/raw'
     if (/^https:\/\/gist\.github\.com\//.test(u) && !/\/raw/.test(u)) u += '/raw'
     if (/pastebin\.com\/(?!raw)/.test(u)) u = u.replace('pastebin.com/', 'pastebin.com/raw/')
-    const res = await f(u, { headers: { 'user-agent': 'dsh-rimlist' } })
+    u = assertSafeHttpUrl(u)
+    const res = await f(u, { headers: { 'user-agent': 'dsh-rimlist' }, signal: AbortSignal.timeout(15000) })
     if (!res.ok) throw new Error('HTTP ' + res.status + ' fetching ' + u)
     const text = await res.text()
     return importText({ text, name, save, url: String(url) })
@@ -862,9 +878,29 @@ export function createService({ dataDir, log = () => {}, fetchImpl }) {
     },
     importUserRules: async ({ text, path: filePath, merge = true }) => {
       await init()
-      const src = text || (filePath ? await readFile(filePath, 'utf8') : null)
+      let src = text
+      if (!src && filePath) {
+        const resolved = path.resolve(String(filePath))
+        if (!resolved.toLowerCase().endsWith('.json')) throw new Error('only .json rule files can be imported')
+        const rimsort = await methods.rimsortPaths().catch(() => null)
+        const allowedRoots = [path.resolve(dataDir), rimsort?.base ? path.resolve(rimsort.base) : null].filter(Boolean)
+        const isInside = (target, root) => {
+          const rel = path.relative(root, target)
+          return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel))
+        }
+        if (!allowedRoots.some((root) => isInside(resolved, root))) {
+          throw new Error('rule file path must be inside RimList dataDir or RimSort folder (or paste JSON text directly)')
+        }
+        src = await readFile(resolved, 'utf8')
+      }
       if (!src) throw new Error('text or path required')
-      const count = await rules.importUserRules(JSON.parse(src), { merge })
+      let parsed
+      try {
+        parsed = JSON.parse(src)
+      } catch {
+        throw new Error('invalid JSON in user rules')
+      }
+      const count = await rules.importUserRules(parsed, { merge })
       return { imported: count, total: Object.keys(rules.userRules()).length }
     },
     exportUserRules: async () => {
@@ -1209,7 +1245,11 @@ export function createService({ dataDir, log = () => {}, fetchImpl }) {
     return fn(args || {})
   }
 
-  return { init, dispatch, state, rules, lists, activeKeys, effectivePaths }
+  const flush = async () => {
+    await Promise.allSettled([modNotes.flush(), modTags.flush()])
+  }
+
+  return { init, dispatch, flush, state, rules, lists, activeKeys, effectivePaths }
 }
 
 /** Simple note store: { [packageId]: noteText } */

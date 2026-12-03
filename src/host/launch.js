@@ -37,9 +37,11 @@ export function splitArgs(line) {
   return out
 }
 
+const escapeCmdArg = (s) => String(s).replace(/%/g, '%%')
+
 const openerFor = (target) => {
   const p = platform()
-  if (p === 'win32') return { cmd: 'cmd', args: ['/c', 'start', '""', target] }
+  if (p === 'win32') return { cmd: 'cmd', args: ['/c', 'start', '""', escapeCmdArg(target)] }
   if (p === 'darwin') return { cmd: 'open', args: [target] }
   return { cmd: 'xdg-open', args: [target] }
 }

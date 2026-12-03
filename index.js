@@ -59,8 +59,13 @@ export function apply(ctx) {
         const p = await service.dispatch('previewPath', { packageId: url.searchParams.get('id') || '' })
         if (!p) return sendJson(res, 404, { error: 'no preview' })
         const s = await stat(p)
-        res.writeHead(200, { 'content-type': p.endsWith('.jpg') ? 'image/jpeg' : 'image/png', 'content-length': s.size, 'cache-control': 'private, max-age=3600' })
-        createReadStream(p).pipe(res)
+        const stream = createReadStream(p)
+        stream.on('error', () => {
+          if (!res.headersSent) sendJson(res, 500, { error: 'failed to read preview' })
+          else res.destroy()
+        })
+        res.writeHead(200, { 'content-type': /\.jpe?g$/i.test(p) ? 'image/jpeg' : 'image/png', 'content-length': s.size, 'cache-control': 'private, max-age=3600' })
+        stream.pipe(res)
         return
       }
       if (req.method !== 'POST') return sendJson(res, 405, { error: 'Method not allowed' })
@@ -739,6 +744,7 @@ export function apply(ctx) {
   })
 
   return () => {
+    service.flush().catch((e) => log('flush failed: ' + (e?.message || e)))
     disposeGate()
     if (disposeSkill) disposeSkill()
     routeState.disposed = true

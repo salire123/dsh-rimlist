@@ -21,3 +21,7 @@ backups
 *.pfx
 .npmrc
 settings.local.json
+
+# Local review artifacts
+CODE_REVIEW_REPORT.md
+steam_id_map.txt

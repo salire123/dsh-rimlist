@@ -18,10 +18,11 @@
  * Remote data is cached under <dataDir>/db/ and refreshed on demand or when older
  * than `maxAgeHours`; failures keep the previous cache.
  */
-import { mkdir, readFile, writeFile, stat, rename } from 'node:fs/promises'
+import { mkdir, readFile, stat } from 'node:fs/promises'
 import path from 'node:path'
 import { pid } from './xml.js'
 import { gunzipText, isGzip, isZip, zipFind } from './archive.js'
+import { writeJsonAtomic, assertSafeHttpUrl } from './fsutil.js'
 
 export const DB_DEFS = {
   community: {
@@ -90,12 +91,6 @@ export function createRuleStore({ dataDir, log = () => {}, fetchImpl = globalThi
   }
 
   const readJson = async (file) => JSON.parse(await readFile(file, 'utf8'))
-  const writeJsonAtomic = async (file, value) => {
-    await mkdir(path.dirname(file), { recursive: true })
-    const tmp = file + '.tmp'
-    await writeFile(tmp, JSON.stringify(value), 'utf8')
-    await rename(tmp, file)
-  }
   const ageHours = async (file) => {
     try {
       return (Date.now() - (await stat(file)).mtimeMs) / 36e5
@@ -108,10 +103,11 @@ export function createRuleStore({ dataDir, log = () => {}, fetchImpl = globalThi
 
   /** Fetch bytes from URL and unwrap .gz / .zip down to the wanted text. */
   const fetchText = async (url, inZip) => {
-    const res = await fetchImpl(url, { headers: { 'user-agent': 'dsh-rimlist' } })
-    if (!res.ok) throw new Error('HTTP ' + res.status + ' for ' + url)
+    const safeUrl = assertSafeHttpUrl(url)
+    const res = await fetchImpl(safeUrl, { headers: { 'user-agent': 'dsh-rimlist' }, signal: AbortSignal.timeout(30000) })
+    if (!res.ok) throw new Error('HTTP ' + res.status + ' for ' + safeUrl)
     const buf = Buffer.from(await res.arrayBuffer())
-    return unwrap(buf, inZip, url)
+    return unwrap(buf, inZip, safeUrl)
   }
   const stripBom = (text) => (text.charCodeAt(0) === 0xfeff ? text.slice(1) : text)
   const unwrap = (buf, inZip, label) => {

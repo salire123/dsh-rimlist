@@ -385,7 +385,6 @@
   .rl-body[data-mode="inactive"] > .rl-col:nth-child(1),
   .rl-body[data-mode="active"] > .rl-col:nth-child(2),
   .rl-body[data-mode="panel"] > .rl-col:nth-child(3) { display: flex; }
-  .rl-body > .rl-log-overlay { display: flex; }
   .rl-head .rl-stat:nth-of-type(2) { display: none; }
   .rl-diff { grid-template-columns: 1fr; }
 }
@@ -512,11 +511,20 @@ body.rl-resizing .rl-splitter-grip { opacity: 1; background: var(--rl-amber); }
 .rl-paneltab-close { flex: 0 0 34px !important; font-size: 13px; }
 @container rl (max-width: 1100px) { .rl-side-bottom .rl-paneltab .rl-paneltab-label { display: none; } }
 
-/* ---------- game log: covers all three columns ---------- */
-.rl-log-overlay { position: absolute; inset: 0; z-index: 20; display: flex; flex-direction: column; background: var(--rl-bg1); }
-.rl-log-overlay-head { display: flex; align-items: center; gap: 8px; padding: 8px 14px; border-bottom: 1px solid var(--rl-line); flex-shrink: 0; }
-.rl-log-overlay > :last-child { flex: 1; min-height: 0; }
-.rl-settings-overlay > .rl-side { overflow: auto; padding: 16px max(16px, calc((100% - 860px) / 2)); }
+/* ---------- game log / settings: their own page, not an overlay ----------
+ * These used to be absolutely positioned overlays covering the three mod-list
+ * columns. They are full pages now: the list is hidden instead of covered, and
+ * the page header carries the way back. */
+.rl-page { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.rl-page-head { display: flex; align-items: center; gap: 8px; padding: 8px 14px; border-bottom: 1px solid var(--rl-line); flex-shrink: 0; background: linear-gradient(180deg, color-mix(in srgb, var(--rl-amber) 5%, transparent), transparent); }
+.rl-page-head b { font-size: 13px; }
+.rl-page-ico { display: inline-flex; color: var(--rl-fg2); }
+.rl-page-ico svg { width: 15px; height: 15px; display: block; }
+.rl-page-body { flex: 1; min-height: 0; display: flex; flex-direction: column; overflow: hidden; }
+.rl-page-body > * { flex: 1; min-height: 0; }
+.rl-settings-page .rl-page-body > .rl-side { overflow: auto; padding: 16px max(16px, calc((100% - 860px) / 2)); }
+.rl-body.rl-page-hidden { display: none; }
+.rl-root.rl-page-open .rl-mode { display: none; }
 
 /* ---------- conversation tab: transparent page + floating cards (like 看板) ----------
  * The session background (wallpaper) shows through the page; each column is a
@@ -538,7 +546,13 @@ body.rl-resizing .rl-splitter-grip { opacity: 1; background: var(--rl-amber); }
 .rl-root:not(.rl-sidebar) .rl-toolbar { background: transparent; }
 .rl-root:not(.rl-sidebar) .rl-group-head { background: var(--rl-bg2); }
 .rl-root:not(.rl-sidebar) .rl-mode { border-bottom: 0; }
-.rl-root:not(.rl-sidebar) .rl-log-overlay { border-radius: 8px; border: 1px solid var(--rl-line); background: var(--rl-bg2); }
+.rl-root:not(.rl-sidebar) .rl-page {
+  margin: 4px 8px var(--rl-composer-clearance, 190px);
+  background: var(--rl-card);
+  border: 1px solid var(--rl-line);
+  border-radius: 8px;
+  overflow: hidden;
+}
 @container rl (max-width: 1100px) {
   .rl-root:not(.rl-sidebar) .rl-body .rl-col:nth-child(3) { border-top: 1px solid var(--rl-line); border-right: 1px solid var(--rl-line); }
 }

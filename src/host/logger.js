@@ -2,7 +2,7 @@
  * Debug logger that writes to ~/.dsh/rimlist/debug.log
  */
 import { appendFile, mkdir } from 'node:fs/promises'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 
 let logPath = null
 let enabled = false
@@ -30,6 +30,7 @@ export async function debugLog(category, ...args) {
   const line = `[${timestamp}] [${category}] ${message}\n`
   
   try {
+    await mkdir(dirname(logPath), { recursive: true })
     await appendFile(logPath, line, 'utf-8')
   } catch (err) {
     // Silent fail - don't break functionality if logging fails

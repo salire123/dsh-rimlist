@@ -19,6 +19,8 @@ export function useRimlist() {
     toastTimer.current = setTimeout(() => setToast(null), 2400)
   }, [])
 
+  useEffect(() => () => clearTimeout(toastTimer.current), [])
+
   const refresh = useCallback(async () => {
     try {
       const s = await api('snapshot')

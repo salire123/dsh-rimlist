@@ -18,6 +18,7 @@ import { cp, mkdir, readdir, readFile, rm, stat, writeFile, rename } from 'node:
 import { execFile } from 'node:child_process'
 import path from 'node:path'
 import { exists } from './paths.js'
+import { writeJsonAtomic } from './fsutil.js'
 
 export const APPID = '294100'
 
@@ -120,8 +121,7 @@ export function createChangelogCache({ dataDir, fetchImpl = globalThis.fetch, lo
         const r = await fetchImpl(`https://steamcommunity.com/sharedfiles/filedetails/changelog/${pfid}?l=english`, { headers: { 'user-agent': 'Mozilla/5.0 dsh-rimlist' }, signal: AbortSignal.timeout(15000) })
         if (r.ok) {
           c = { fetchedAt: now, entries: parseChangelog(await r.text()) }
-          await mkdir(dir, { recursive: true })
-          await writeFile(file(pfid), JSON.stringify(c))
+          await writeJsonAtomic(file(pfid), c)
         }
       } catch (e) {
         log('changelog ' + pfid + ': ' + e.message)
@@ -203,17 +203,24 @@ export function createBackupStore({ dataDir }) {
     for (const s of snaps.slice(keep)) await rm(path.dirname(s.dir), { recursive: true, force: true })
   }
 
+  const parseBackupId = (id) => {
+    const parts = String(id || '').split('/')
+    if (parts.length !== 2) throw new Error('bad backup id')
+    const [k, s] = parts
+    const ok = (v) => v && v !== '.' && v !== '..' && !v.includes('..') && !v.includes('\\') && /^[a-z0-9._-]+$/i.test(v)
+    if (!ok(k) || !ok(s)) throw new Error('bad backup id')
+    return [k, s]
+  }
+
   const remove = async (id) => {
-    const [k, s] = String(id).split('/')
-    if (!k || !s || k.includes('..') || s.includes('..')) throw new Error('bad backup id')
+    const [k, s] = parseBackupId(id)
     await rm(path.join(root, k, s), { recursive: true, force: true })
   }
 
   /** Install a snapshot into localModsDir as its own folder. Returns the new folder path. */
   const restore = async (id, localModsDir) => {
     if (!localModsDir) throw new Error('local Mods folder not found')
-    const [k, s] = String(id).split('/')
-    if (!k || !s || k.includes('..') || s.includes('..')) throw new Error('bad backup id')
+    const [k, s] = parseBackupId(id)
     const src = path.join(root, k, s)
     const meta = JSON.parse(await readFile(path.join(src, 'meta.json'), 'utf8'))
     const folder = `${safe(meta.folder || meta.key)}_rimlist_${s}`
