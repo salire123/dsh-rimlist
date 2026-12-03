@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, useSyncExternalStore } from 'react'
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { useRimlist } from './store.js'
 import { ActiveColumn, InactiveColumn } from './columns.jsx'
 import { DetailPanel, DiagnosticsPanel, ListsPanel, RulesPanel, SettingsPanel } from './panels.jsx'
@@ -97,8 +97,10 @@ export function RimlistApp({ inSidebar } = {}) {
     setSplit(n)
     persistSplit(n)
   }
-  const [logOpen, setLogOpen] = useState(false)
-  const [settingsOpen, setSettingsOpen] = useState(false)
+  // Top-level page: 'mods' (the three columns) | 'log' | 'settings'. The log and
+  // settings screens used to be overlays stacked on top of the mod list; they are
+  // their own pages now, so the list underneath is never covered.
+  const [page, setPage] = useState('mods')
   const [activeFilter, setActiveFilter] = useState('')
   const [inactiveFilter, setInactiveFilter] = useState('')
   const [sourceFilter, setSourceFilter] = useState('all')
@@ -162,21 +164,16 @@ export function RimlistApp({ inSidebar } = {}) {
     api('gameStatus').then((x) => setRunning(!!x?.running)).catch(() => {})
   }
   const startGame = async (quicktest = false) => {
-    console.log('[RimList] startGame called, quicktest:', quicktest)
     const cfg = snap.settings?.launch || {}
-    console.log('[RimList] launch config:', cfg)
     if (dirty) {
       if (cfg.saveFirst !== false) await actions.save()
       else if (!confirm(t('launchUnsaved'))) return
     }
     try {
-      console.log('[RimList] calling api launch...')
       const r = await actions.api('launch', quicktest ? { quicktest: true } : {})
-      console.log('[RimList] launch result:', r)
       actions.say((quicktest ? t('launchedQuick') : t('launched')) + (r.note ? ' — ' + r.note : ''))
       setTimeout(() => api('gameStatus').then((x) => setRunning(!!x?.running)).catch(() => {}), 2500)
     } catch (err) {
-      console.error('[RimList] launch error:', err)
       actions.say('❌ ' + (err.message || String(err)))
     }
   }
@@ -186,8 +183,7 @@ export function RimlistApp({ inSidebar } = {}) {
   }
   const jump = (key) => {
     setSelection({ keys: new Set([key]), anchor: key, side: activeSet.has(key) ? 'active' : 'inactive' })
-    setLogOpen(false)
-    setSettingsOpen(false)
+    setPage('mods')
     setMode('panel')
     requestAnimationFrame(() => document.querySelector(`.rl-root .rl-row[title="${CSS.escape(catalog.get(key)?.packageId || key)}"]`)?.scrollIntoView({ block: 'nearest' }))
   }
@@ -224,30 +220,32 @@ export function RimlistApp({ inSidebar } = {}) {
   }
 
   // Keyboard: Delete = deactivate selection, Enter = activate selection, Ctrl+S = save
+  const keyStateRef = useRef(null)
+  keyStateRef.current = { dirty, page, selection, actions, activateKeys, deactivateKeys }
   useEffect(() => {
     const onKey = (e) => {
       if (!document.querySelector('.rl-root')) return
+      const s = keyStateRef.current
       if ((e.ctrlKey || e.metaKey) && e.key === 's') {
         e.preventDefault()
-        if (dirty) actions.save()
+        if (s.dirty) s.actions.save()
       }
-      if (e.key === 'Escape' && (logOpen || settingsOpen)) {
-        setLogOpen(false)
-        setSettingsOpen(false)
+      if (e.key === 'Escape' && s.page !== 'mods') {
+        setPage('mods')
         return
       }
       if (e.target && /INPUT|TEXTAREA|SELECT/.test(e.target.tagName)) return
-      if (e.key === 'Delete' && selection.side === 'active' && selection.keys.size) deactivateKeys([...selection.keys])
-      if (e.key === 'Enter' && selection.side === 'inactive' && selection.keys.size) activateKeys([...selection.keys])
+      if (e.key === 'Delete' && s.selection.side === 'active' && s.selection.keys.size) s.deactivateKeys([...s.selection.keys])
+      if (e.key === 'Enter' && s.selection.side === 'inactive' && s.selection.keys.size) s.activateKeys([...s.selection.keys])
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  })
+  }, [])
 
   const [rootEl, setRootEl] = useState(null)
   useFitHeight(rootEl, !inSidebar)
 
-  const rootCls = 'rl-root' + (inSidebar ? ' rl-sidebar' : '')
+  const rootCls = 'rl-root' + (inSidebar ? ' rl-sidebar' : '') + (page !== 'mods' ? ' rl-page-open' : '')
   if (error) return <div className={rootCls} ref={setRootEl}><div className="rl-side"><div className="rl-error">{error}</div><button className="rl-btn" onClick={actions.refresh}>↻</button></div></div>
   if (!snap) return <div className={rootCls} ref={setRootEl}><div className="rl-loading">{t('loading')}</div></div>
 
@@ -285,8 +283,8 @@ export function RimlistApp({ inSidebar } = {}) {
             <button className="rl-btn rl-btn-lg" onClick={() => startGame(true)} disabled={busy} title={t('launchQuickTitle')}><span className="rl-btn-ico">⚡</span>{t('launchQuick')}</button>
           </>
         )}
-        <button className={'rl-btn rl-btn-lg rl-btn-log' + (logOpen ? ' rl-gear-on' : '')} onClick={() => { setLogOpen(!logOpen); setSettingsOpen(false) }} title={t('gameLogTitle')}><span className="rl-btn-ico">{ICONS.log}</span>{t('gameLog')}</button>
-        <button className={'rl-btn rl-btn-ghost rl-gear' + (settingsOpen ? ' rl-gear-on' : '')} onClick={() => { setSettingsOpen(!settingsOpen); setLogOpen(false) }} title={t('settings')}>{ICONS.gear}</button>
+        <button className={'rl-btn rl-btn-lg rl-btn-log' + (page === 'log' ? ' rl-gear-on' : '')} onClick={() => setPage(page === 'log' ? 'mods' : 'log')} title={t('gameLogTitle')}><span className="rl-btn-ico">{ICONS.log}</span>{t('gameLog')}</button>
+        <button className={'rl-btn rl-btn-ghost rl-gear' + (page === 'settings' ? ' rl-gear-on' : '')} onClick={() => setPage(page === 'settings' ? 'mods' : 'settings')} title={t('settings')}>{ICONS.gear}</button>
         {dirty && <button className="rl-btn rl-btn-ghost" onClick={actions.discard}>✕</button>}
         <button className={'rl-btn rl-btn-primary' + (dirty ? ' rl-pulse' : '')} onClick={actions.save} disabled={busy || !dirty} title={dirty ? t('unsaved') + ' — Ctrl+S' : t('saved')}>
           {t('save')}
@@ -300,7 +298,7 @@ export function RimlistApp({ inSidebar } = {}) {
           ))}
         </div>
       </div>
-      <div className="rl-body" data-mode={mode}>
+      <div className={'rl-body' + (page === 'mods' ? '' : ' rl-page-hidden')} data-mode={mode}>
         <InactiveColumn
           mods={snap.mods}
           activeSet={activeSet}
@@ -411,29 +409,23 @@ export function RimlistApp({ inSidebar } = {}) {
             )}
           </div>
         </div>
-        {settingsOpen && (
-          <div className="rl-log-overlay rl-settings-overlay">
-            <div className="rl-log-overlay-head">
-              {ICONS.gear}
-              <b>{t('settings')}</b>
-              <div className="rl-head-spacer" />
-              <button className="rl-btn rl-btn-sm" onClick={() => setSettingsOpen(false)} title="Esc">✕ {t('close')}</button>
-            </div>
-            <SettingsPanel snap={snap} actions={actions} />
-          </div>
-        )}
-        {logOpen && (
-          <div className="rl-log-overlay">
-            <div className="rl-log-overlay-head">
-              {ICONS.log}
-              <b>{t('gameLog')}</b>
-              <div className="rl-head-spacer" />
-              <button className="rl-btn rl-btn-sm" onClick={() => setLogOpen(false)} title="Esc">✕ {t('close')}</button>
-            </div>
-            <LogPanel catalog={catalog} onJump={jump} say={actions.say} />
-          </div>
-        )}
       </div>
+      {page !== 'mods' && (
+        <div className={'rl-page rl-' + page + '-page'}>
+          <div className="rl-page-head">
+            <button className="rl-btn rl-btn-sm rl-page-back" onClick={() => setPage('mods')} title={t('back')}>← {t('back')}</button>
+            <span className="rl-page-ico">{page === 'log' ? ICONS.log : ICONS.gear}</span>
+            <b>{page === 'log' ? t('gameLog') : t('settings')}</b>
+            <div className="rl-head-spacer" />
+            <button className="rl-btn rl-btn-sm" onClick={() => setPage('mods')} title="Esc">✕ {t('close')}</button>
+          </div>
+          <div className="rl-page-body">
+            {page === 'log'
+              ? <LogPanel catalog={catalog} onJump={jump} say={actions.say} />
+              : <SettingsPanel snap={snap} actions={actions} />}
+          </div>
+        </div>
+      )}
       {toast && <div className="rl-toast">{toast}</div>}
     </div>
   )

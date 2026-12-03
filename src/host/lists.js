@@ -13,12 +13,21 @@
  *   ids      — plain text packageIds, one per line
  *   markdown — table with names + workshop links (for forum / Discord posts)
  */
-import { mkdir, readFile, writeFile, readdir, unlink, rename } from 'node:fs/promises'
+import { mkdir, readFile, readdir, unlink } from 'node:fs/promises'
 import path from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { buildModsConfig, parseIdBlob, parseModsConfig, pid } from './xml.js'
+import { writeFileAtomic } from './fsutil.js'
 
 const slug = (s) => String(s || '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 40) || 'list'
+
+const safeId = (id) => {
+  const s = String(id || '')
+  if (!s || s === '.' || s === '..' || s.includes('/') || s.includes('\\') || s.includes('..') || !/^[a-z0-9._-]+$/i.test(s)) {
+    throw new Error('invalid list id')
+  }
+  return s
+}
 
 const SOURCES = new Set(['workshop', 'git', 'local', 'official'])
 /** Only keep shareable remote urls (no local paths / credentials). */
@@ -33,12 +42,7 @@ export const cleanGit = (g) => {
 export function createListStore({ dataDir }) {
   const dir = path.join(dataDir, 'lists')
 
-  const file = (id) => path.join(dir, id + '.json')
-  const writeAtomic = async (f, text) => {
-    await mkdir(path.dirname(f), { recursive: true })
-    await writeFile(f + '.tmp', text, 'utf8')
-    await rename(f + '.tmp', f)
-  }
+  const file = (id) => path.join(dir, safeId(id) + '.json')
 
   const normalizeMods = (mods) =>
     (Array.isArray(mods) ? mods : [])
@@ -66,8 +70,9 @@ export function createListStore({ dataDir }) {
     return lists.sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0))
   }
   const get = async (id) => {
+    const f = file(id)
     try {
-      return JSON.parse(await readFile(file(id), 'utf8'))
+      return JSON.parse(await readFile(f, 'utf8'))
     } catch {
       return null
     }
@@ -77,9 +82,10 @@ export function createListStore({ dataDir }) {
   /** Create or replace a list. `mods` entries: {packageId,name?,publishedFileId?}. */
   const save = async ({ id, name, description, author, gameVersion, mods, source }) => {
     const now = Date.now()
-    const existing = id ? await get(id) : null
+    const cleanId = id ? safeId(id) : null
+    const existing = cleanId ? await get(cleanId) : null
     const list = {
-      id: id || slug(name) + '-' + randomUUID().slice(0, 6),
+      id: cleanId || slug(name) + '-' + randomUUID().slice(0, 6),
       name: String(name || existing?.name || 'Untitled list').slice(0, 120),
       description: String(description ?? existing?.description ?? '').slice(0, 4000),
       author: String(author ?? existing?.author ?? '').slice(0, 120),
@@ -89,12 +95,13 @@ export function createListStore({ dataDir }) {
       mods: normalizeMods(mods ?? existing?.mods),
       source: source ?? existing?.source ?? null,
     }
-    await writeAtomic(file(list.id), JSON.stringify(list, null, 2))
+    await writeFileAtomic(file(list.id), JSON.stringify(list, null, 2))
     return list
   }
   const remove = async (id) => {
+    const f = file(id)
     try {
-      await unlink(file(id))
+      await unlink(f)
       return true
     } catch {
       return false
@@ -229,7 +236,6 @@ export function createListStore({ dataDir }) {
 function longestIncreasing(seq) {
   const tails = []
   const prev = new Array(seq.length).fill(-1)
-  const idx = []
   for (let i = 0; i < seq.length; i++) {
     let lo = 0
     let hi = tails.length
@@ -240,7 +246,6 @@ function longestIncreasing(seq) {
     }
     if (lo > 0) prev[i] = tails[lo - 1]
     tails[lo] = i
-    idx[lo] = i
   }
   const out = []
   let k = tails.length ? tails[tails.length - 1] : -1

@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from 'react'
 import { api, steamClick, workshopUrl } from './api.js'
 import { t } from './i18n.js'
-import { DiffView } from './panels.jsx'
+import { DiffView, MissingInstaller } from './panels.jsx'
 
 const fmtSize = (b) => (b >= 1048576 ? (b / 1048576).toFixed(1) + ' MB' : Math.max(1, Math.round(b / 1024)) + ' KB')
 const fmtDate = (ms) => new Date(ms).toLocaleString()
@@ -95,12 +95,6 @@ function SaveCard({ s, open, onToggle, catalog, actions, onJump, activeSig }) {
       await actions.setOrderFromServer(a.active)
     } else actions.refresh()
   }
-  const installMissing = async () => {
-    const r = await actions.api('installMissing', { id: imported.list.id })
-    if (!r) return
-    setInstallRes(r)
-    if (r.cloned.length) actions.refresh()
-  }
   const decorate = (keys, d) => keys.map((k) => ({ packageId: k, name: catalog.get(k)?.name || d.mods.find((m) => m.packageId.toLowerCase() === k)?.name || k, installed: catalog.has(k) }))
 
   return (
@@ -152,20 +146,7 @@ function SaveCard({ s, open, onToggle, catalog, actions, onJump, activeSig }) {
             {imported?.list && (
               <div className="rl-muted">
                 ✓ {t('savesSavedAs')} “{imported.list.name}”
-                {imported.missing.length > 0 && (
-                  <div style={{ marginTop: 6 }}>
-                    <button className="rl-btn rl-btn-sm" onClick={installMissing} title={t('installMissingTitle')}>{t('installMissing')} ({imported.missing.length}) ↗</button>
-                  </div>
-                )}
-                {installRes && (
-                  <div style={{ marginTop: 6 }}>
-                    {installRes.cloned.length > 0 && <div>✔ {t('gitCloned')}: {installRes.cloned.map((m) => m.name).join(', ')}</div>}
-                    {installRes.opened.length > 0 && <div>↗ {t('steamOpened')}: {installRes.opened.map((m) => m.name).join(', ')}</div>}
-                    {installRes.failed.length > 0 && <div>✖ {installRes.failed.map((m) => m.name + ' — ' + m.error).join('; ')}</div>}
-                    {installRes.manual.length > 0 && <div>? {t('noSource')}: {installRes.manual.map((m) => m.name).join(', ')}</div>}
-                    <div>{t('installThenApply')}</div>
-                  </div>
-                )}
+                {imported.missing.length > 0 && <MissingInstaller listId={imported.list.id} res={installRes} onResult={setInstallRes} actions={actions} />}
               </div>
             )}
           </>

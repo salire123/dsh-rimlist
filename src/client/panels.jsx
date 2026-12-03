@@ -318,6 +318,40 @@ export function DiagnosticsPanel({ diag, onJump, onActivate, onSort, onIgnore, o
 }
 
 /* -------------------------------------------------------------------- lists */
+/**
+ * "Get missing mods": clones git mods and opens Steam pages one batch at a time, so a list with
+ * hundreds of workshop mods does not open hundreds of tabs. The caller keeps `res` across re-renders.
+ */
+export function MissingInstaller({ listId, res, onResult, actions }) {
+  const more = res?.steamNext != null
+  const run = async () => {
+    const r = await actions.api('installMissing', more ? { id: listId, git: false, steamOffset: res.steamNext } : { id: listId })
+    if (!r) return
+    onResult(more ? { ...r, cloned: res.cloned, manual: res.manual, failed: [...res.failed, ...r.failed], openedCount: res.openedCount + r.opened.length } : { ...r, openedCount: r.opened.length })
+    if (r.cloned.length) actions.refresh()
+  }
+  const copyPending = () => navigator.clipboard.writeText(res.pending.map((m) => workshopUrl(m.publishedFileId)).join('\n')).then(() => actions.say(t('copied')))
+  return (
+    <>
+      <div style={{ marginTop: 6, display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+        <button className="rl-btn rl-btn-sm" onClick={run} title={t('installMissingTitle')}>
+          {more ? t('installMissingNext').replace('{n}', res.pending.length) : t('installMissing')} ↗
+        </button>
+        {more && <button className="rl-btn rl-btn-sm" onClick={copyPending}>{t('copyPendingLinks')} ({res.pending.length})</button>}
+      </div>
+      {res && (
+        <div className="rl-muted" style={{ marginTop: 6 }}>
+          {res.cloned.length > 0 && <div>✔ {t('gitCloned')}: {res.cloned.map((m) => m.name).join(', ')}</div>}
+          {res.opened.length > 0 && <div>↗ {t('steamOpened')} ({res.openedCount}/{res.steamTotal}): {res.opened.map((m) => m.name).join(', ')}</div>}
+          {res.failed.length > 0 && <div>✖ {res.failed.map((m) => m.name + ' — ' + m.error).join('; ')}</div>}
+          {res.manual.length > 0 && <div>? {t('noSource')}: {res.manual.map((m) => m.name).join(', ')}</div>}
+          <div>{t('installThenApply')}</div>
+        </div>
+      )}
+    </>
+  )
+}
+
 export function ListsPanel({ snap, active, catalog, actions, onJump }) {
   const [tab, setTab] = useState('saved') // saved | import | export
   const [lists, setLists] = useState(snap?.lists || [])
@@ -363,30 +397,11 @@ export function ListsPanel({ snap, active, catalog, actions, onJump }) {
     reload()
   }
   const [installRes, setInstallRes] = useState(null)
-  const installMissing = async (listId) => {
-    const r = await actions.api('installMissing', { id: listId })
-    if (!r) return
-    setInstallRes({ listId, ...r })
-    if (r.cloned.length) actions.refresh()
-  }
   const srcBadge = (m) => (m.git ? ' [git]' : m.publishedFileId ? ' [Steam]' : ' [?]')
   const MissingBox = ({ listId, mods }) => (
     <div className="rl-error">
       {t('missing')} ({mods.length}): {mods.map((m) => (m.name || m.packageId) + srcBadge(m)).join(', ')}
-      {mods.some((m) => m.publishedFileId || m.git) && (
-        <div style={{ marginTop: 6 }}>
-          <button className="rl-btn rl-btn-sm" onClick={() => installMissing(listId)} title={t('installMissingTitle')}>{t('installMissing')} ↗</button>
-        </div>
-      )}
-      {installRes?.listId === listId && (
-        <div className="rl-muted" style={{ marginTop: 6 }}>
-          {installRes.cloned.length > 0 && <div>✔ {t('gitCloned')}: {installRes.cloned.map((m) => m.name).join(', ')}</div>}
-          {installRes.opened.length > 0 && <div>↗ {t('steamOpened')}: {installRes.opened.map((m) => m.name).join(', ')}</div>}
-          {installRes.failed.length > 0 && <div>✖ {installRes.failed.map((m) => m.name + ' — ' + m.error).join('; ')}</div>}
-          {installRes.manual.length > 0 && <div>? {t('noSource')}: {installRes.manual.map((m) => m.name).join(', ')}</div>}
-          <div>{t('installThenApply')}</div>
-        </div>
-      )}
+      {mods.some((m) => m.publishedFileId || m.git) && <MissingInstaller listId={listId} res={installRes?.listId === listId ? installRes : null} onResult={(r) => setInstallRes({ listId, ...r })} actions={actions} />}
     </div>
   )
 
